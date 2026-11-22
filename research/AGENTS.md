@@ -16,7 +16,7 @@ them from here, and do not restate them elsewhere.**
 | table widths (each table's own columns) | `program` 108, `cpu` 284, `memory` 12, `alu` 64, `range` 2, `nibble` 3, `poseidon2` 34, `input` 8, `keccak` 2612, `sha256` 466, `modq` 59, `public` 8 |
 | committed width | each of the above plus the 5 blind columns (`tables::blind`): cpu 289 |
 | public values (`tables::cpu::pv::NUM`) | 35 |
-| `#[test]` functions under `src/` and `tests/` | 910, of which 26 carry `#[ignore]` |
+| `#[test]` functions under `src/` and `tests/` | 913, of which 21 carry `#[ignore]` |
 <!-- counts:end -->
 
 How the machine got there (M4.1 added `input` and the `INPUT_DIGEST`/`INPUT_READ`
@@ -148,18 +148,20 @@ own tier-20 proof. `sbpf2rv/README.md` has the full walkthrough
 (2026-09-18)**: an ahead-of-time EVM → RV32 translator. It turns Solidity runtime bytecode into C
 over `evm-rt/` in a shim crate `rand-guest build` compiles, reusing `evm-core::abi`'s harness, so
 the input vector and the eight output words are the interpreter's. Stage two (register lifting,
-the default) runs the ERC-20 transfer in 59 946 cycles, **tier 16**, against the interpreter's 120 892, tier 18 (`evm.bin` ae5f0b2b…, hc fae9d774…, 15 167 words, storage layout 2; 95 971 against 154 517 before ZKVM-117's harness savings, 70 295 against 128 872 under the depth-32 tree, and 66 235 against 124 606 before ZKVM-103/104, all tier 18),
-at 7 958 program words; the three ERC-20 calls and five more vectors (a revert, out of gas three ways, the exact limit) match the
+the default) runs the ERC-20 transfer in 59 946 cycles, **tier 16**, against the interpreter's 121 737, tier 18 (`evm.bin` 0eff0627…, hc 3869b014… since set 11's block context, fullnode #168 (7862f530…, 15 167 words and 120 892 cycles before it; fae9d774… before set 11), 15 531 words, storage layout 2; 95 971 against 154 517 before ZKVM-117's harness savings, 70 295 against 128 872 under the depth-32 tree, and 66 235 against 124 606 before ZKVM-103/104, all tier 18),
+at 7 965 program words; the three ERC-20 calls and five more vectors (a revert, out of gas three ways, the exact limit) match the
 interpreter word for word, and 10 000-case fuzz corpora (plain and opaque, both stages) show no
 divergence. The observable contract is the status, the eight words and `gas_used`, never the halt
 kind. `gas_used` is in the `Outcome` the shim returns and, since ZKVM-104, in the `EVM_OUT` preimage,
 so a translation whose gas differs from the interpreter's has different output words. Three accepted divergences: block-head gas can change the halt kind; the translation runs
 `CHAINID` (a baked `--chain-id`), `ORIGIN` (= `CALLER`) and calls to precompiles 1–9, which the
-interpreter traps; and the code guard. The guard: the logic is baked into the image but `CODECOPY`
+interpreter traps (`CHAINID` and `ORIGIN` outside a version-2 context only); and the code guard. The guard: the logic is baked into the image but `CODECOPY`
 reads the input code, so `contract.c` carries a `POSEIDON2` digest of the source bytecode and the
 shim refuses any other code (status 2, `gas_used` 0, `OutOfBounds`), so `hc` binds the code; it
-costs 1 008 cycles. The nine block-context opcodes trap until a public binding is designed (a user
-decision). All nine precompiles are software; ecrecover, bn256 mul, the pairing and large modexp
+costs 1 008 cycles. Since constraint set 11 (fullnode #168) `NUMBER`, `TIMESTAMP`, `BASEFEE`,
+`GASPRICE`, `COINBASE`, `GASLIMIT` and `PREVRANDAO` read an `InvokeAt`'s version-2 context from the
+public segment on both paths (`evm-core/src/block.rs`; a `Call` that reaches one has no proof), and
+trap under version 1 as before; `BLOCKHASH`, `SELFBALANCE`, `BLOBHASH`, `BLOBBASEFEE` always trap. All nine precompiles are software; ecrecover, bn256 mul, the pairing and large modexp
 and blake2f exceed 2^20 cycles and are the coprocessor backlog. The harness is about 60% of a
 transfer. Trust: rebuild with Rust 1.98.1, clang 23.1.1 (the generated `build.rs` refuses any other
 unless `RAND_GUEST_CLANG_UNPINNED=1`) and `cc` 1.4.6 and compare `hc`; the chain does not record
@@ -496,12 +498,11 @@ it (`rand-guest/src/build.rs`'s `flags`), not written in the guest.
 
 ## Known development placeholders — not bugs, don't "fix" them
 
-- `PERM_SEED` Poseidon2 round constants (a fixed development seed, not the
-  published `GOLDILOCKS_POSEIDON2_RC_8_*` constants — swapping them is a
-  config change, not a rewrite; the replacement table is committed and
-  tested but unused, `src/poseidon2_constants_next.rs`, and
-  `docs/05-roadmap.md` "ZKVM-107" lists the cut — do not point live code
-  at it outside that cut); `machine::KEY_SEED` similarly (M3.4: the
+- (Constraint set 11 retired the Poseidon2 round-constant placeholder: the
+  live table is the Grain derivation, equal to Plonky3's
+  `GOLDILOCKS_POSEIDON2_RC_8_*`, `docs/05-roadmap.md` "ZKVM-107".
+  `PERM_SEED` survives only as an opaque tag the GPU engines key their
+  table on — not a seed, don't "fix" it.) `machine::KEY_SEED` (M3.4: the
   verifier-key config's fixed seed, replacing the old program-derived one
   now that the preprocessed trace no longer depends on the program —
   constraint set 7 replaced the seed itself with `key_derivation_v2`'s
