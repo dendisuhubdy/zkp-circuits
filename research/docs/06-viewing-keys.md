@@ -152,6 +152,11 @@ never attacker-chosen, so no message this crate actually hashes can be
 reinterpreted as a shorter or longer one (`tests/viewing.rs::domains_and_lengths_separate`
 documents this precisely).
 
+**The rule for a new guest** (monorepo #102): a domain tag is used at one input length per
+final-block position — two messages under one tag that end in the same rate block must be the same
+length — so a new guest takes a new tag, and never reuses a live one at a conflicting length; a tag
+reused that way would make the shorter message's hash stand in for the zero-padded longer one.
+
 **Measured cost** (`tests/viewing.rs::transfer_guest_permutation_and_row_counts_are_measured`):
 1 819 instructions, 3 948 cycles, 38 `POSEIDON2` calls (5 note/key/nullifier
 hashes + 32 Merkle levels + 1 output-commitment digest), 194 permutations

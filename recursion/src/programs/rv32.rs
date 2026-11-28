@@ -712,7 +712,10 @@ fn emit_query<S: VerifierShape>(
             });
         }
     }
-    debug_assert!(ros.is_empty(), "the arity schedule rolls every input height in");
+    // A hard assert, in release as in debug (monorepo #102): a reduced opening left over here would
+    // be dropped from the fold without a word. `shape.rs` refuses the shapes that could leave one;
+    // this is the emitter's own check, as the chip path's is below.
+    assert!(ros.is_empty(), "the arity schedule rolls every input height in");
 
     // ── the final check (`log_final_poly_len == 0`: the Horner is the single coefficient).
     let (f0, f1) = b.ext_parts(final_poly);
