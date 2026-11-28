@@ -88,6 +88,37 @@ pub enum VerifyAggregateError {
     DigestMismatch,
     /// The rVM's ordinary `Machine::verify` refused the proof.
     Verify(VerifyError),
+    /// `public` is `len` words where a list of `n` proofs is `5 + 8 + pv::NUM·n`: it cannot be the
+    /// list the aggregate program hashed (monorepo #102: an error, where this was a panic).
+    PublicLength { len: usize, n: u64 },
+    /// Covered proof `index`'s `OUT0..7` run holds a word past `u32::MAX`: it cannot be a bundle's
+    /// public values (the tree path's `VerifyTreeError::CoveredPublicValues`; an error here too,
+    /// where this was a panic).
+    CoveredPublicValues { index: usize },
+}
+
+/// The `OUT0..7` run of each of the `n` proofs a flat list `[vk(4) ‖ N ‖ B(8) ‖ pv::NUM·n]` covers,
+/// in proof order — or why `public` is not such a list. Neither refusal is reachable from a list
+/// whose digest a verified proof carries (the digest commits to the length, and the inner machine
+/// refuses an OUT word past `u32::MAX`), which is why they used to be panics; a verifier answers
+/// with an error all the same.
+fn covered_outputs(public: &[F], n: u64) -> Result<Vec<[u32; 8]>, VerifyAggregateError> {
+    let bad_length = VerifyAggregateError::PublicLength { len: public.len(), n };
+    let Ok(count) = usize::try_from(n) else { return Err(bad_length) };
+    if count.checked_mul(pv::NUM).and_then(|w| w.checked_add(5 + 8)) != Some(public.len()) {
+        return Err(bad_length);
+    }
+    let mut outs = Vec::with_capacity(count);
+    for index in 0..count {
+        let base = 5 + 8 + pv::NUM * index + pv::OUT0;
+        let mut out = [0u32; 8];
+        for (k, slot) in out.iter_mut().enumerate() {
+            *slot = u32::try_from(public[base + k].as_canonical_u64())
+                .map_err(|_| VerifyAggregateError::CoveredPublicValues { index })?;
+        }
+        outs.push(out);
+    }
+    Ok(outs)
 }
 
 /// spec §6's `aggregate`, amended: shape-checks every inner proof (cheapest first), builds the
@@ -158,22 +189,9 @@ pub fn verify_aggregate(
     let n = a.public[4].as_canonical_u64();
     m.verify_n(program, &a.proof, n).map_err(VerifyAggregateError::Verify)?;
     // The digest committed to the list's length, so a list that passes the check is well-formed:
-    // `[vk(4) ‖ N ‖ B(8) ‖ pv::NUM·N]`, and each proof's run is `pv`'s own layout.
-    let n = n as usize;
-    assert_eq!(
-        a.public.len(),
-        5 + 8 + pv::NUM * n,
-        "a public list whose digest the proof carries is well-formed"
-    );
-    Ok((0..n)
-        .map(|j| {
-            let base = 5 + 8 + pv::NUM * j + pv::OUT0;
-            std::array::from_fn(|k| {
-                u32::try_from(a.public[base + k].as_canonical_u64())
-                    .expect("OUT words are u32-range by the inner machine's construction")
-            })
-        })
-        .collect())
+    // `[vk(4) ‖ N ‖ B(8) ‖ pv::NUM·N]`, and each proof's run is `pv`'s own layout. A list that is
+    // not is refused with an error, not a panic.
+    covered_outputs(&a.public, n)
 }
 
 // ── tree aggregation (spec §2–§4, §4.1 R2–R4 amended) ─────────────────────────────────────────
@@ -437,4 +455,64 @@ pub fn aggregate_tree(
         level = next;
     }
     Ok((level.pop().expect("one root"), depth))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat list of `n` proofs: zero key and binding words, and proof `j`'s `OUT` slot `k`
+    /// holding `100·j + k`.
+    fn list(n: usize) -> Vec<F> {
+        let mut w = vec![F::ZERO; 5 + 8 + pv::NUM * n];
+        w[4] = F::from_u64(n as u64);
+        for j in 0..n {
+            for k in 0..8 {
+                w[5 + 8 + pv::NUM * j + pv::OUT0 + k] = F::from_u64((100 * j + k) as u64);
+            }
+        }
+        w
+    }
+
+    /// monorepo #102: the flat path's two post-verify checks answer with an error where they used
+    /// to panic — the list's length against its `N`, and an `OUT` word past `u32::MAX` (the tree
+    /// path's `CoveredPublicValues`). No proof is needed: the checks read the list alone.
+    #[test]
+    fn covered_outputs_refuses_a_malformed_list_without_panicking() {
+        let outs = covered_outputs(&list(3), 3).expect("a well-formed list");
+        assert_eq!(outs.len(), 3);
+        for (j, out) in outs.iter().enumerate() {
+            assert_eq!(*out, std::array::from_fn(|k| (100 * j + k) as u32), "proof {j}'s OUT run, in order");
+        }
+        assert!(covered_outputs(&list(0), 0).expect("an empty cover").is_empty());
+
+        let mut short = list(3);
+        short.pop();
+        let len = short.len();
+        assert!(matches!(covered_outputs(&short, 3), Err(VerifyAggregateError::PublicLength { len: l, n: 3 }) if l == len));
+        let mut long = list(3);
+        long.push(F::ZERO);
+        assert!(matches!(covered_outputs(&long, 3), Err(VerifyAggregateError::PublicLength { n: 3, .. })),
+            "a trailing zero word is refused, not ignored");
+        assert!(matches!(covered_outputs(&list(3), 2), Err(VerifyAggregateError::PublicLength { n: 2, .. })));
+        assert!(matches!(covered_outputs(&list(3), 4), Err(VerifyAggregateError::PublicLength { n: 4, .. })));
+        assert!(matches!(covered_outputs(&list(3), u64::MAX), Err(VerifyAggregateError::PublicLength { n: u64::MAX, .. })),
+            "pv::NUM·N overflows: refused, no panic");
+        // 2^64 / pv::NUM rounded up: an unchecked product would wrap to a small length.
+        let wraps = u64::MAX / pv::NUM as u64 + 1;
+        assert!(matches!(covered_outputs(&list(1), wraps), Err(VerifyAggregateError::PublicLength { .. })));
+
+        let mut wide = list(3);
+        wide[5 + 8 + pv::NUM + pv::OUT0 + 5] = F::from_u64(u32::MAX as u64 + 1); // canonical, but not a u32
+        assert!(matches!(covered_outputs(&wide, 3), Err(VerifyAggregateError::CoveredPublicValues { index: 1 })),
+            "an OUT word past u32::MAX is refused, not truncated");
+        let mut edge = list(3);
+        edge[5 + 8 + pv::NUM * 2 + pv::OUT0 + 7] = F::from_u64(u32::MAX as u64);
+        assert_eq!(covered_outputs(&edge, 3).expect("u32::MAX is a u32")[2][7], u32::MAX);
+        // A wide word outside the OUT run is not this check's business.
+        let mut elsewhere = list(3);
+        elsewhere[5 + 8 + pv::NUM + pv::OUT0 + 8] = F::from_u64(1 << 40);
+        elsewhere[5 + 8 + pv::NUM + pv::OUT0 - 1] = F::from_u64(1 << 40);
+        assert!(covered_outputs(&elsewhere, 3).is_ok());
+    }
 }

@@ -459,7 +459,10 @@ carry the watchdog command lines.
   refuses a list whose eight binding words are not the caller's `binding` (`BindingMismatch`,
   AGG-2), then recomputes the §4.4 digest from `a.public` and compares it against the proof's batch public values
   (`DigestMismatch` — the `verify_public` pattern), then runs the ordinary rVM
-  `Machine::verify` (`Verify`), and returns each covered bundle's `OUT0..7` in proof order.
+  `Machine::verify` (`Verify`), and returns each covered bundle's `OUT0..7` in proof order. A
+  list that is not `5 + 8 + pv::NUM·N` words (`PublicLength`) or carries an `OUT` word past
+  `u32::MAX` (`CoveredPublicValues`, as the tree path) is refused with an error, not a panic
+  (monorepo #102; neither is reachable from a list whose digest a verified proof carries).
 
 The derive lists the plan sketched narrow to what compiles: `AggregateError` and
 `VerifyAggregateError` are `Debug`-only (`ProveError`/`VerifyError` have no `Clone`/`PartialEq`),

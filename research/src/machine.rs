@@ -886,12 +886,14 @@ pub fn check_public_values(hc: &[u32; 8], proof: &Proof) -> Result<(), VerifyErr
         return Err(VerifyError::GasLimit);
     }
     // Audit ZKA-1: an output slot is a 32-bit word, and every consumer reads it as one — but the
-    // canonical check above admits anything below `p ≈ 2^64`, and the circuit does not close the
-    // gap by itself: `SYS_READ` hands the guest the input table's `WORD` column, which no lookup
-    // range-checks, so the AIR alone does not guarantee that every value a register can carry to
-    // `SYS_WRITE_OUTPUT` is below `2^32` (the audit's ZKA-1). Rather than argue every path from
-    // that register to an output slot range-checks it, the verifier checks the one place the
-    // value becomes public. A chain's executor already refuses such outputs itself (fullnode's
+    // canonical check above admits anything below `p ≈ 2^64`. When the audit was written the
+    // circuit did not close the gap by itself: `SYS_READ` handed the guest the input table's
+    // `WORD` column, which no lookup range-checked. Since constraint set 7 (ZKM-1/ZKH-2) that
+    // column, and the public table's, is four `RANGE8`-checked byte limbs on every real row
+    // (`tables/input.rs`, `tables/public.rs`), so a word read from either tape is 32-bit in the
+    // AIR. The check stays as the verifier's own: rather than argue every path from a register
+    // to an output slot range-checks it, the verifier checks the one place the value becomes
+    // public. A chain's executor already refuses such outputs itself (fullnode's
     // `verify_call`, and the ledger's call-output checks); this makes `verify`'s own answer agree,
     // for every caller that is not a chain. An honest proof never trips it — the emulator's
     // registers are `u32`.
