@@ -1,0 +1,11 @@
+# cargo-audit config for research/ (read when `cargo audit` runs from research/).
+# Upstream-blocked: tracked in https://github.com/randprotocol/zkp-circuits/issues/31 —
+# remove once revm/alloy release on k256 0.14 (alloy-rs/core #1147) and the lock updates.
+[advisories]
+ignore = [
+    # crypto-bigint 0.5.5 timing variability. Reached only via the dev-dependency
+    # `revm = "=43.0.2"` (reference EVM for the differential tests) -> revm-precompile /
+    # revm-context-interface -> k256 0.13. Not in the normal/build graph: proving and
+    # guest images never link it, and the differential tests never call ecrecover.
+    "RUSTSEC-2026-0387",
+]
